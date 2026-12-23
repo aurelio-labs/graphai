@@ -108,7 +108,7 @@ state = g.get_state()
 # state["history"] has ONE "end" entry
 ```
 
-`add_join()` guarantees that every listed branch finishes first, the destination runs exactly once, and the branches' state is merged before it continues.
+`add_join()` guarantees that every listed branch finishes first, the destination runs exactly once, and the branches' state is merged before it continues. Branches can be several steps long: list the last node of each.
 
 ## Nesting forks
 

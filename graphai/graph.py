@@ -357,9 +357,11 @@ class Graph:
                     )
                     _add_edge(src, dst)
                     continue
-                # join edges have many sources and no single .source; each of
-                # their sources already has a regular edge, so skip them here
+                # join edges have many sources, each leading to the destination
                 if isinstance(item, JoinEdge):
+                    dst = _require_name(item.destination, "destination")
+                    for raw_src in item.sources:
+                        _add_edge(_require_name(raw_src, "source"), dst)
                     continue
                 # Object with attributes .source/.destination (or .src/.dst)
                 if hasattr(item, "source") or hasattr(item, "src"):
@@ -419,9 +421,25 @@ class Graph:
             if isinstance(edge, Edge) and edge.source == current_node
         ]
 
-    def _get_join_destinations(self, current_node: NodeProtocol) -> list[NodeProtocol]:
+    def _get_reachable(self, current_node: NodeProtocol) -> set[NodeProtocol]:
+        """Return every node that the given node leads to, through regular edges and
+        through joins whose sources it all leads to."""
+        seen: set[NodeProtocol] = set()
+        stack = self._get_next_nodes(current_node)
+        while stack:
+            seen.update(stack)
+            stack = [n for s in stack for n in self._get_next_nodes(s)]
+            stack += [
+                e.destination
+                for e in self.edges
+                if isinstance(e, JoinEdge) and seen.issuperset(e.sources)
+            ]
+            stack = [n for n in stack if n not in seen]
+        return seen
+
+    def _get_joins(self, current_node: NodeProtocol) -> list[JoinEdge]:
         return [
-            edge.destination
+            edge
             for edge in self.edges
             if isinstance(edge, JoinEdge) and current_node in edge.sources
         ]
@@ -556,6 +574,7 @@ class Graph:
         steps: int,
         stop_at_join: bool = False,
         branch_id: str | None = None,
+        joins: dict[JoinEdge, set[NodeProtocol]] | None = None,
     ):
         """Recursively execute a branch starting from `current_node`.
         When a node has multiple successors, run them concurrently and merge their outputs.
@@ -567,12 +586,19 @@ class Graph:
             steps: Current step count for max_steps limit
             stop_at_join: If True, stop execution when reaching a join node
             branch_id: Unique identifier for this branch (used for parallel duplicate nodes)
+            joins: Joins this parallel branch waits at, each with its sources that have
+                run. The branch adds those it reaches, so the layer that started it
+                knows where to continue
         """
+        joins = {} if joins is None else joins
         while True:
             output = await self._invoke_node(current_node, state, callback)
             # merge node output into local state
             state = self._with_upstream(state, current_node, output)
             await self._run_branches(current_node, output, state, callback)
+            if stop_at_join:
+                for join in self._get_joins(current_node):
+                    joins.setdefault(join, set()).add(current_node)
             if current_node.is_end:
                 break
             if current_node.is_router:
@@ -591,16 +617,15 @@ class Graph:
                 # for sequential execution, we can just get the next node
                 next_nodes = self._get_next_nodes(current_node)
             if stop_at_join and current_node in self.join_nodes:
-                # for parallel branches, wait at JoinEdge until all branches are complete
+                # for parallel branches, wait at JoinEdge until all branches are
+                # complete; a router's picks run first
                 if not current_node.is_router:
                     return state
-                # a router's picks run first; picking the join's own destination
-                # means waiting here, as the join runs it once for every branch
-                next_nodes = [
-                    n
-                    for n in next_nodes
-                    if n not in self._get_join_destinations(current_node)
-                ]
+            if joins and next_nodes:
+                # the join runs its destination once for every branch, so a branch
+                # that leads there waits instead of running it too
+                destinations = [join.destination for join in joins]
+                next_nodes = [n for n in next_nodes if n not in destinations]
                 if not next_nodes:
                     return state
 
@@ -620,9 +645,11 @@ class Graph:
                 # This ensures that even duplicate nodes (same node appearing multiple times)
                 # are tracked as separate invocations
                 branch_tasks = []
+                branch_joins: list[dict[JoinEdge, set[NodeProtocol]]] = []
                 for idx, n in enumerate(next_nodes):
                     # Create unique branch ID combining parent branch, node name, and index
                     new_branch_id = f"{branch_id or 'root'}_{n.name}_{idx}"
+                    branch_joins.append({j: set(ran) for j, ran in joins.items()})
                     branch_tasks.append(
                         self._execute_branch(
                             current_node=n,
@@ -631,6 +658,7 @@ class Graph:
                             steps=steps,
                             stop_at_join=True,  # force parallel branches to wait at JoinEdge
                             branch_id=new_branch_id,
+                            joins=branch_joins[-1],
                         )
                     )
 
@@ -648,20 +676,25 @@ class Graph:
                     for k, v in res.items():
                         if k != "callback":
                             merged[k] = v
-                if set(next_nodes) & self.join_nodes:
-                    # if any of the next nodes are join nodes, we need to continue from the
-                    # JoinEdge.destination node
-                    join_edge = next(
-                        (
-                            e
-                            for e in self.edges
-                            if isinstance(e, JoinEdge)
-                            and any(n in e.sources for n in next_nodes)
-                        ),
-                        None,
-                    )
-                    if not join_edge:
-                        raise Exception("No JoinEdge found for next_nodes")
+                # joins the branches reached, with every source that has run
+                reached: dict[JoinEdge, set[NodeProtocol]] = {}
+                for branch in branch_joins:
+                    for join, ran in branch.items():
+                        reached.setdefault(join, set()).update(ran)
+                if stop_at_join:
+                    # a join waits for the layer outside this one when it has a source
+                    # there: one that hasn't run and can't be reached from this layer
+                    inside = self._get_reachable(current_node)
+                    for join, ran in reached.items():
+                        if join in joins or set(join.sources) - ran - inside:
+                            joins[join] = ran
+                # continue from one that's left, first any listing this layer's own nodes
+                ready = [e for e in self.edges if e in reached and e not in joins]
+                join_edge = next(
+                    (e for e in ready if any(n in e.sources for n in next_nodes)),
+                    ready[0] if ready else None,
+                )
+                if join_edge:
                     # fall through so the transition to the join destination is
                     # counted as usual
                     current_node = join_edge.destination
