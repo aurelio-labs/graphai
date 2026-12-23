@@ -1,6 +1,6 @@
 See below for all notable changes to the GraphAI library.
 
-## [Unreleased]
+## [0.0.13] - 2026-12-23
 
 ### Changed
 - The default `max_steps` is now `20` (was `10`). Since 0.0.12 a router's choice counts as a step, so a `router -> tool -> router` loop that finished 8 tool calls on the old default stopped after 3. It finishes 8 again. If you set `max_steps` yourself, check it still leaves room: that loop needs two steps a round
