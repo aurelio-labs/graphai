@@ -550,3 +550,104 @@ async def test_router_in_join_runs_all_its_choices():
     result = await g.execute({"input": {}})
     assert ran.count("tool_a") == ran.count("tool_b") == ran.count("end") == 1
     assert result["a"] == 1 and result["b"] == 2 and result["other"] == 3
+
+
+def _build_recorded(
+    names: list[str], picks: dict[str, list[dict]]
+) -> tuple[Graph, list[str]]:
+    """Graph of the named nodes, start and end included, that record when they run.
+    Names in `picks` are routers, which make those picks in order."""
+    ran: list[str] = []
+    g = Graph()
+
+    def _add(name: str):
+        remaining = iter(picks.get(name, []))
+
+        async def fn(input: dict):
+            """Records its run"""
+            ran.append(name)
+            return dict(next(remaining)) if name in picks else {name: True}
+
+        if name in picks:
+            g.add_node(router(name=name)(fn))
+        else:
+            g.add_node(node(name=name, start=name == "start", end=name == "end")(fn))
+
+    for name in ("start", *names, "end"):
+        _add(name)
+    return g, ran
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+async def test_join_of_last_steps_runs_its_destination(nested: bool):
+    """The join's sources can be further along than the layer's first nodes."""
+    g, ran = _build_recorded(["a1", "a2", "b1", "b2", "c", "d"], {})
+    g.add_parallel("start", ["a1", "b1"])
+    if nested:
+        # a1 opens a layer of its own, which joins at a2
+        g.add_parallel("a1", ["c", "d"])
+        g.add_join(["c", "d"], "a2")
+    else:
+        g.add_edge("a1", "a2")
+    g.add_edge("b1", "b2")
+    g.add_join(["a2", "b2"], "end")
+    result = await g.execute({"input": {}})
+    assert ran.count("end") == 1 and ran[-1] == "end"
+    assert ran.count("a2") == ran.count("b2") == 1
+    assert result["a2"] and result["b2"] and result["end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sources", [["c1", "d1", "b"], ["c2", "d2", "b"]])
+async def test_join_shared_with_an_outer_branch_runs_once(sources: list[str]):
+    """An inner layer leaves a join to the outer one when that has a source too."""
+    g, ran = _build_recorded(["a", "b", "c1", "c2", "d1", "d2"], {})
+    g.add_parallel("start", ["a", "b"])
+    g.add_parallel("a", ["c1", "d1"])
+    g.add_edge("c1", "c2")
+    g.add_edge("d1", "d2")
+    g.add_join([*sources], "end")
+    result = await g.execute({"input": {}})
+    assert ran.count("end") == 1 and ran[-1] == "end"
+    assert all(result[source] for source in sources)
+
+
+@pytest.mark.asyncio
+async def test_nested_router_loop_joins_without_the_tools_it_did_not_pick():
+    """A tool left out of the router's picks doesn't hold up its own join."""
+    g, ran = _build_recorded(
+        ["llm", "tool_a", "tool_b", "tool_c", "other", "after"],
+        {"llm": [{"choices": ["tool_a", "tool_b"]}, {"choice": "after"}]},
+    )
+    g.add_parallel("start", ["llm", "other"])
+    g.add_parallel("llm", ["tool_a", "tool_b", "tool_c", "after"])
+    g.add_join(["tool_a", "tool_b", "tool_c"], "llm")
+    g.add_join(["after", "other"], "end")
+    await g.execute({"input": {}})
+    assert ran.count("llm") == 2 and "tool_c" not in ran
+    assert ran.count("after") == ran.count("end") == 1 and ran[-1] == "end"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pick, tools",
+    [
+        ({"choice": "tool_a"}, ["tool_a"]),
+        ({"choices": ["tool_a", "tool_b"]}, ["tool_a", "tool_b"]),
+    ],
+)
+async def test_router_in_join_whose_tools_lead_to_its_destination(
+    pick: dict, tools: list[str]
+):
+    """The destination runs once, after every branch, not once more in the branch."""
+    g, ran = _build_recorded(["llm", "tool_a", "tool_b", "other"], {"llm": [pick]})
+    g.add_parallel("start", ["llm", "other"])
+    g.add_parallel("llm", ["tool_a", "tool_b"])
+    g.add_edge("tool_a", "end")
+    g.add_edge("tool_b", "end")
+    g.add_join(["llm", "other"], "end")
+    result = await g.execute({"input": {}})
+    assert sorted(ran) == sorted(["start", "llm", "other", *tools, "end"])
+    assert ran[-1] == "end"
+    assert result["other"] and all(result[tool] for tool in tools)

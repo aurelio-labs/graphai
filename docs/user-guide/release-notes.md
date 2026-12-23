@@ -1,5 +1,11 @@
 See below for all notable changes to the GraphAI library.
 
+## [Unreleased]
+
+### Fixed
+- A join whose sources are further along than the first nodes of the parallel branches now runs its destination. Before, the run ended there without an error
+- A join's destination runs once, after every listed branch. Before, it could run more than once: when a router that is a join source picked a tool with an edge to the destination, or when a branch with parallel nodes of its own shared the join with another branch
+
 ## [0.0.13] - 2026-12-23
 
 ### Changed
