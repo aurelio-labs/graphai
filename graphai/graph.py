@@ -611,6 +611,11 @@ class Graph:
             if len(next_nodes) == 1:
                 current_node = next_nodes[0]
             else:
+                # the parallel layer is a step of its own, checked before any of
+                # its nodes run
+                steps += 1
+                if steps >= self.max_steps:
+                    raise MaxStepsError(self.max_steps)
                 # Run each branch concurrently, assigning unique branch IDs
                 # This ensures that even duplicate nodes (same node appearing multiple times)
                 # are tracked as separate invocations
@@ -623,7 +628,7 @@ class Graph:
                             current_node=n,
                             state=state.copy(),
                             callback=callback,
-                            steps=steps + 1,
+                            steps=steps,
                             stop_at_join=True,  # force parallel branches to wait at JoinEdge
                             branch_id=new_branch_id,
                         )
@@ -657,9 +662,8 @@ class Graph:
                     )
                     if not join_edge:
                         raise Exception("No JoinEdge found for next_nodes")
-                    # the parallel layer is a step of its own, then fall through so
-                    # the transition to the join destination is counted as usual
-                    steps += 1
+                    # fall through so the transition to the join destination is
+                    # counted as usual
                     current_node = join_edge.destination
                     state = merged
                 else:
