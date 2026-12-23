@@ -1,9 +1,18 @@
 See below for all notable changes to the GraphAI library.
 
+## [0.0.13] - 2026-12-23
+
+### Changed
+- The default `max_steps` is now `20` (was `10`). Since 0.0.12 a router's choice counts as a step, so a `router -> tool -> router` loop that finished 8 tool calls on the old default stopped after 3. It finishes 8 again. If you set `max_steps` yourself, check it still leaves room: that loop needs two steps a round
+
+### Fixed
+- A router that is also a join source, inside a parallel branch, runs the node it picks again. Since 0.0.12 a single `choice` was skipped without an error, and `choices` always was. Picking the join's destination still waits at the join
+- `max_steps` is checked before a parallel layer starts, so none of its nodes run once the limit is reached. Before, they all ran and the run failed afterwards, or finished if the layer had no join
+
 ## [0.0.12] - 2026-09-08
 
 ### Fixed
-- `max_steps` is now enforced for router-driven graphs: a router returning a single `choice` and a parallel fan-out through a join both skipped the step counter, so loops such as `router -> tool -> router` were never bounded
+- `max_steps` is now enforced for router-driven graphs: a router returning a single `choice` and a parallel fan-out through a join both skipped the step counter. A loop through a parallel fan-out was never bounded, and a `router -> tool -> router` loop only counted the way back from the tool
 - A parallel layer counts as one step, matching the budget of a sequential `router -> tool` transition
 
 ### Added

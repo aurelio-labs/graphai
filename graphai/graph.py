@@ -88,7 +88,7 @@ def _require_name(x: Any, kind: str) -> str:
 
 class Graph:
     def __init__(
-        self, max_steps: int = 10, initial_state: dict[str, Any] | None = None
+        self, max_steps: int = 20, initial_state: dict[str, Any] | None = None
     ):
         self.nodes: dict[str, NodeProtocol] = {}
         self.edges: list[Any] = []
@@ -419,6 +419,13 @@ class Graph:
             if isinstance(edge, Edge) and edge.source == current_node
         ]
 
+    def _get_join_destinations(self, current_node: NodeProtocol) -> list[NodeProtocol]:
+        return [
+            edge.destination
+            for edge in self.edges
+            if isinstance(edge, JoinEdge) and current_node in edge.sources
+        ]
+
     def _get_branches(self, current_node: NodeProtocol) -> list[BranchEdge]:
         return [
             edge
@@ -585,7 +592,17 @@ class Graph:
                 next_nodes = self._get_next_nodes(current_node)
             if stop_at_join and current_node in self.join_nodes:
                 # for parallel branches, wait at JoinEdge until all branches are complete
-                return state
+                if not current_node.is_router:
+                    return state
+                # a router's picks run first; picking the join's own destination
+                # means waiting here, as the join runs it once for every branch
+                next_nodes = [
+                    n
+                    for n in next_nodes
+                    if n not in self._get_join_destinations(current_node)
+                ]
+                if not next_nodes:
+                    return state
 
             if not next_nodes:
                 raise Exception(
@@ -594,6 +611,11 @@ class Graph:
             if len(next_nodes) == 1:
                 current_node = next_nodes[0]
             else:
+                # the parallel layer is a step of its own, checked before any of
+                # its nodes run
+                steps += 1
+                if steps >= self.max_steps:
+                    raise MaxStepsError(self.max_steps)
                 # Run each branch concurrently, assigning unique branch IDs
                 # This ensures that even duplicate nodes (same node appearing multiple times)
                 # are tracked as separate invocations
@@ -606,7 +628,7 @@ class Graph:
                             current_node=n,
                             state=state.copy(),
                             callback=callback,
-                            steps=steps + 1,
+                            steps=steps,
                             stop_at_join=True,  # force parallel branches to wait at JoinEdge
                             branch_id=new_branch_id,
                         )
@@ -640,9 +662,8 @@ class Graph:
                     )
                     if not join_edge:
                         raise Exception("No JoinEdge found for next_nodes")
-                    # the parallel layer is a step of its own, then fall through so
-                    # the transition to the join destination is counted as usual
-                    steps += 1
+                    # fall through so the transition to the join destination is
+                    # counted as usual
                     current_node = join_edge.destination
                     state = merged
                 else:

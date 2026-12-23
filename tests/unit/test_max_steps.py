@@ -139,3 +139,66 @@ async def test_parallel_fan_out_join_loop_raises_max_steps():
     # start(1), router(2), fan-out(3), router(4), fan-out(5), router(6) -> raise,
     # the same budget a sequential router -> tool loop gets
     assert calls["router"] == 3
+
+
+@pytest.mark.asyncio
+async def test_default_limit_allows_eight_tool_calls():
+    # each round is two steps (router -> tool, tool -> router), so the default has
+    # to leave room for an agent that calls eight tools before it ends
+    graph, calls = _build_router_loop(max_steps=Graph().max_steps, stop_after=8)
+    result = await graph.execute({"input": {}})
+    assert result["x"] == 8
+    assert calls == {"router": 9, "tool": 8}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("joined", [True, False])
+@pytest.mark.parametrize("max_steps, ran", [(2, []), (3, ["tool_a", "tool_b"])])
+async def test_parallel_layer_does_not_start_at_the_limit(
+    joined: bool, max_steps: int, ran: list[str]
+):
+    """start -> router uses one step and the layer the next, joined or not."""
+    calls: list[str] = []
+
+    @node(start=True)
+    async def start(input: dict):
+        """Start"""
+        return {}
+
+    @router
+    async def fan_router(input: dict):
+        """Picks both tools"""
+        return {"choices": ["tool_a", "tool_b"]}
+
+    @node(end=not joined)
+    async def tool_a(input: dict):
+        """A"""
+        calls.append("tool_a")
+        return {}
+
+    @node(end=not joined)
+    async def tool_b(input: dict):
+        """B"""
+        calls.append("tool_b")
+        return {}
+
+    @node(end=True)
+    async def end(input: dict):
+        """End"""
+        return {}
+
+    g = Graph(max_steps=max_steps)
+    for n in (start, fan_router, tool_a, tool_b, end):
+        g.add_node(n)
+    g.add_edge(start, fan_router)
+    g.add_parallel(fan_router, [tool_a, tool_b])
+    if joined:
+        g.add_join([tool_a, tool_b], end)
+
+    if joined or not ran:
+        # with a join, the move to `end` is one step more than the layer
+        with pytest.raises(MaxStepsError):
+            await g.execute({"input": {}})
+    else:
+        await g.execute({"input": {}})
+    assert calls == ran
