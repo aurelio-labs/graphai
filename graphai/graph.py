@@ -357,9 +357,11 @@ class Graph:
                     )
                     _add_edge(src, dst)
                     continue
-                # join edges have many sources and no single .source; each of
-                # their sources already has a regular edge, so skip them here
+                # join edges have many sources, each leading to the destination
                 if isinstance(item, JoinEdge):
+                    dst = _require_name(item.destination, "destination")
+                    for raw_src in item.sources:
+                        _add_edge(_require_name(raw_src, "source"), dst)
                     continue
                 # Object with attributes .source/.destination (or .src/.dst)
                 if hasattr(item, "source") or hasattr(item, "src"):

@@ -1,5 +1,6 @@
 import pytest
 from graphai import node, router, Graph
+from graphai.graph import GraphCompileError
 
 
 @pytest.mark.asyncio
@@ -669,3 +670,28 @@ async def test_router_in_join_whose_tools_lead_to_its_destination(
     assert sorted(ran) == sorted(["start", "llm", "other", *tools, "end"])
     assert ran[-1] == "end"
     assert result["other"] and all(result[tool] for tool in tools)
+
+
+def test_compile_reaches_a_node_that_only_a_join_leads_to():
+    g, _ = _build_recorded(["a", "b"], {})
+    g.add_parallel("start", ["a", "b"])
+    g.add_join(["a", "b"], "end")
+    g.compile(strict=True)
+
+
+def test_compile_refuses_a_join_that_nothing_leads_to():
+    g, _ = _build_recorded(["a", "b", "c"], {})
+    g.add_edge("start", "end")
+    g.add_join(["a", "b"], "c")
+    with pytest.raises(GraphCompileError, match=r"\['a', 'b', 'c'\]"):
+        g.compile()
+
+
+def test_strict_compile_refuses_a_loop_through_a_join():
+    g, _ = _build_recorded(["llm", "a", "b"], {"llm": []})
+    g.add_edge("start", "llm")
+    g.add_parallel("llm", ["a", "b", "end"])
+    g.add_join(["a", "b"], "llm")
+    g.compile()
+    with pytest.raises(GraphCompileError, match="cycle detected"):
+        g.compile(strict=True)
