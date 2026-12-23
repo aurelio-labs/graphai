@@ -420,13 +420,19 @@ class Graph:
         ]
 
     def _get_reachable(self, current_node: NodeProtocol) -> set[NodeProtocol]:
-        """Return every node that regular edges lead to from the given node."""
+        """Return every node that the given node leads to, through regular edges and
+        through joins whose sources it all leads to."""
         seen: set[NodeProtocol] = set()
-        stack = [current_node]
+        stack = self._get_next_nodes(current_node)
         while stack:
-            new = set(self._get_next_nodes(stack.pop())) - seen
-            seen |= new
-            stack.extend(new)
+            seen.update(stack)
+            stack = [n for s in stack for n in self._get_next_nodes(s)]
+            stack += [
+                e.destination
+                for e in self.edges
+                if isinstance(e, JoinEdge) and seen.issuperset(e.sources)
+            ]
+            stack = [n for n in stack if n not in seen]
         return seen
 
     def _get_joins(self, current_node: NodeProtocol) -> list[JoinEdge]:

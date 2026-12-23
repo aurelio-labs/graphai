@@ -630,6 +630,24 @@ async def test_nested_router_loop_joins_without_the_tools_it_did_not_pick():
 
 
 @pytest.mark.asyncio
+async def test_nested_router_loop_skips_a_tool_with_a_join_of_its_own():
+    """A skipped tool that splits and rejoins still belongs to the router's layer."""
+    g, ran = _build_recorded(
+        ["llm", "t1", "t2", "t3", "p", "q", "z", "other", "after"],
+        {"llm": [{"choices": ["t1", "t2"]}, {"choice": "after"}]},
+    )
+    g.add_parallel("start", ["llm", "other"])
+    g.add_parallel("llm", ["t1", "t2", "t3", "after"])
+    g.add_parallel("t3", ["p", "q"])
+    g.add_join(["p", "q"], "z")
+    g.add_join(["t1", "t2", "z"], "llm")
+    g.add_join(["after", "other"], "end")
+    await g.execute({"input": {}})
+    assert ran.count("llm") == 2 and "t3" not in ran
+    assert ran.count("after") == ran.count("end") == 1 and ran[-1] == "end"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "pick, tools",
     [
