@@ -139,3 +139,13 @@ async def test_parallel_fan_out_join_loop_raises_max_steps():
     # start(1), router(2), fan-out(3), router(4), fan-out(5), router(6) -> raise,
     # the same budget a sequential router -> tool loop gets
     assert calls["router"] == 3
+
+
+@pytest.mark.asyncio
+async def test_default_limit_allows_eight_tool_calls():
+    # each round is two steps (router -> tool, tool -> router), so the default has
+    # to leave room for an agent that calls eight tools before it ends
+    graph, calls = _build_router_loop(max_steps=Graph().max_steps, stop_after=8)
+    result = await graph.execute({"input": {}})
+    assert result["x"] == 8
+    assert calls == {"router": 9, "tool": 8}

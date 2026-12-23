@@ -474,3 +474,79 @@ async def test_router_parallel_mixed_duplicate_nodes():
     # Router called twice
     assert call_count["router"] == 2
     assert result["final"] == "done"
+
+
+def _build_router_as_join_source(picks: list[dict]) -> tuple[Graph, list[str]]:
+    """start -> [llm(router), other] -> join -> end, where llm makes `picks` in order."""
+    ran: list[str] = []
+    remaining = iter(picks)
+
+    @node(start=True)
+    async def start(input: dict):
+        """Start"""
+        return {}
+
+    @router
+    async def llm(input: dict):
+        """Router that is also a join source"""
+        ran.append("llm")
+        return dict(next(remaining))
+
+    @node
+    async def tool_a(input: dict):
+        """A"""
+        ran.append("tool_a")
+        return {"a": 1}
+
+    @node
+    async def tool_b(input: dict):
+        """B"""
+        ran.append("tool_b")
+        return {"b": 2}
+
+    @node
+    async def other(input: dict):
+        """The other parallel branch"""
+        ran.append("other")
+        return {"other": 3}
+
+    @node(end=True)
+    async def end(input: dict):
+        """End"""
+        ran.append("end")
+        return {}
+
+    g = Graph()
+    for n in (start, llm, tool_a, tool_b, other, end):
+        g.add_node(n)
+    g.add_parallel(start, [llm, other])
+    # tools go back to the router, which picks end once it is done
+    g.add_router(sources=[tool_a, tool_b], router=llm, destinations=[tool_a, end])
+    g.add_edge(llm, tool_b)
+    g.add_join([llm, other], end)
+    g.compile()
+    return g, ran
+
+
+@pytest.mark.asyncio
+async def test_router_in_join_runs_its_choice():
+    """A router's pick must run even when the router is also a join source."""
+    g, ran = _build_router_as_join_source([{"choice": "tool_a"}, {"choice": "end"}])
+    result = await g.execute({"input": {}})
+    assert ran.count("tool_a") == 1
+    assert result["a"] == 1 and result["other"] == 3
+    # picking the join's destination means waiting at the join, not running it twice
+    assert ran.count("end") == 1
+    assert ran[-1] == "end"
+
+
+@pytest.mark.asyncio
+async def test_router_in_join_runs_all_its_choices():
+    """The same for a router that picks several nodes at once."""
+    g, ran = _build_router_as_join_source(
+        [{"choices": ["tool_a", "tool_b"]}, {"choice": "end"}]
+    )
+    g.add_join(["tool_a", "tool_b"], "llm")
+    result = await g.execute({"input": {}})
+    assert ran.count("tool_a") == ran.count("tool_b") == ran.count("end") == 1
+    assert result["a"] == 1 and result["b"] == 2 and result["other"] == 3

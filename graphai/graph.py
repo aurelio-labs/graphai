@@ -88,7 +88,7 @@ def _require_name(x: Any, kind: str) -> str:
 
 class Graph:
     def __init__(
-        self, max_steps: int = 10, initial_state: dict[str, Any] | None = None
+        self, max_steps: int = 20, initial_state: dict[str, Any] | None = None
     ):
         self.nodes: dict[str, NodeProtocol] = {}
         self.edges: list[Any] = []
@@ -419,6 +419,13 @@ class Graph:
             if isinstance(edge, Edge) and edge.source == current_node
         ]
 
+    def _get_join_destinations(self, current_node: NodeProtocol) -> list[NodeProtocol]:
+        return [
+            edge.destination
+            for edge in self.edges
+            if isinstance(edge, JoinEdge) and current_node in edge.sources
+        ]
+
     def _get_branches(self, current_node: NodeProtocol) -> list[BranchEdge]:
         return [
             edge
@@ -585,7 +592,17 @@ class Graph:
                 next_nodes = self._get_next_nodes(current_node)
             if stop_at_join and current_node in self.join_nodes:
                 # for parallel branches, wait at JoinEdge until all branches are complete
-                return state
+                if not current_node.is_router:
+                    return state
+                # a router's picks run first; picking the join's own destination
+                # means waiting here, as the join runs it once for every branch
+                next_nodes = [
+                    n
+                    for n in next_nodes
+                    if n not in self._get_join_destinations(current_node)
+                ]
+                if not next_nodes:
+                    return state
 
             if not next_nodes:
                 raise Exception(

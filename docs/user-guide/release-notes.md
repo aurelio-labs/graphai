@@ -1,5 +1,13 @@
 See below for all notable changes to the GraphAI library.
 
+## [Unreleased]
+
+### Changed
+- The default `max_steps` is now `20` (was `10`). Since 0.0.12 a router's choice counts as a step, so a `router -> tool -> router` loop that finished 8 tool calls on the old default stopped after 3. It finishes 8 again. If you set `max_steps` yourself, check it still leaves room: that loop needs two steps a round
+
+### Fixed
+- A router that is also a join source, inside a parallel branch, runs the node it picks again. Since 0.0.12 a single `choice` was skipped without an error, and `choices` always was. Picking the join's destination still waits at the join
+
 ## [0.0.12] - 2026-09-08
 
 ### Fixed

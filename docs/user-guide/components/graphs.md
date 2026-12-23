@@ -14,10 +14,10 @@ from graphai import Graph
 graph = Graph()
 
 # or with a step limit and some starting state
-graph = Graph(max_steps=20, initial_state={"history": []})
+graph = Graph(max_steps=50, initial_state={"history": []})
 ```
 
-- `max_steps` (default `10`) caps how many steps a run can take, so a loop can't run forever. Hitting the cap raises `MaxStepsError`.
+- `max_steps` (default `20`) caps how many steps a run can take, so a loop can't run forever. Each move to the next node is a step, and so is a whole parallel layer. A `router -> tool -> router` loop uses two steps a round, so the default allows 8 tool calls. Hitting the cap raises `MaxStepsError`.
 - `initial_state` seeds the state dict.
 
 ## Adding nodes
